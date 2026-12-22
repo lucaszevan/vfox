@@ -21,6 +21,7 @@ package pathmeta
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -330,4 +331,97 @@ func TestDetermineConfigPath(t *testing.T) {
 			t.Errorf("Expected %s, got %s", tomlPath, path)
 		}
 	})
+}
+
+// A .tool-versions is shared with asdf and mise, so saving a config read from
+// one must never write to it, even when the migration created no .vfox.toml.
+func TestLoadConfig_NeverWritesToolVersions(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty":              "",
+		"comment only":       "# asdf global\n",
+		"asdf fallback only": "python 3.12.0 3.11.0\n",
+		"usable line":        "python 3.12.0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			toolVersionsPath := filepath.Join(dir, ".tool-versions")
+			if err := os.WriteFile(toolVersionsPath, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			// As in `vfox unuse -p` of a tool that is not set.
+			config, err := LoadConfig(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, toolVersionsPath, content)
+
+			// As in `vfox use -p`.
+			config.SetTool("alpha", "1.1.0")
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, toolVersionsPath, content)
+
+			saved, err := LoadVfoxToml(filepath.Join(dir, ".vfox.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version, _ := saved.Tools.GetVersion("alpha"); version != "1.1.0" {
+				t.Errorf("Expected alpha 1.1.0 in .vfox.toml, got %q", version)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_ReadOnlyDirKeepsToolVersions(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions do not stop this user from writing")
+	}
+	dir := t.TempDir()
+	toolVersionsPath := filepath.Join(dir, ".tool-versions")
+	content := "python 3.12.0\n"
+	if err := os.WriteFile(toolVersionsPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+	config, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("alpha", "1.1.0")
+	if err := config.Save(); err == nil {
+		t.Error("Expected Save to fail when .vfox.toml cannot be created")
+	}
+	assertFileContent(t, toolVersionsPath, content)
+}
+
+func TestVfoxToml_SaveToPathRefusesToolVersions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".tool-versions")
+	config := NewVfoxToml()
+	config.SetTool("alpha", "1.1.0")
+	if err := config.SaveToPath(path); err == nil {
+		t.Error("Expected SaveToPath to refuse .tool-versions")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("Expected no file to be written, got: %v", err)
+	}
+}
+
+func assertFileContent(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("%s changed: got %q, want %q", filepath.Base(path), got, want)
+	}
 }

@@ -48,6 +48,9 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 			logger.Debugf("Failed to migrate .tool-versions to .vfox.toml: %v", err)
 			// Migration failure doesn't block the flow, return in-memory config
 		}
+		// The migration writes nothing when it fails or finds no tool, but a later
+		// Save must still go to the TOML file: .tool-versions is only ever read.
+		config.Path = DetermineConfigPath(dir)
 	}
 
 	return config, nil

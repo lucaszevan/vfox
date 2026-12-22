@@ -318,7 +318,13 @@ func (v *VfoxToml) SaveTo(dir string) error {
 // If the config is empty:
 //   - If file doesn't exist: do nothing (don't create file)
 //   - If file exists: update it with empty [tools] section
+//
+// A .tool-versions is refused: it belongs to other tools too, and is not TOML.
 func (v *VfoxToml) SaveToPath(path string) error {
+	if isToolVersionsFile(path) {
+		return fmt.Errorf("refusing to write TOML to %s", path)
+	}
+
 	// If config is empty
 	if v.IsEmpty() {
 		// Check if file exists
